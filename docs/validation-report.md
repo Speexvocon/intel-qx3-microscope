@@ -37,7 +37,7 @@ Validation on 12 December 2026 used the connected original Intel Play QX3 and Wi
 | Ten-minute CLI acquisition | `stream --seconds 600 --controls --lamp top` ran for 600.017 seconds. 4,461 received and decoded frames (7.43 fps), 600,000 packets, 517,525,252 payload bytes, zero packet errors, malformed frames, discontinuities, or overflows. With recording off, 119 samples after start showed 1.75–2.23 MiB private memory and 126 handles. |
 | BMP and pixel decoding | The CLI saved a 320 × 240, 32-bit BMP. An independently decoded frame from the USB recording matched FFmpeg's 115,200 YUV plane bytes exactly. Limited-range BT.601 BGRA differed by at most 2 levels per byte from FFmpeg with nearest-neighbor chroma sampling. |
 | Optical target | The unit produced dark top-lit images and a bright bottom-lit image. A focused, known subject and calibrated colour were untested. |
-| Physical controls and interruptions | Physical button presses, cradle transitions, direct observation of lamp output, USB removal during capture or shutdown, and suspend/resume were untested. |
+| Physical controls and interruptions | Physical button presses, cradle transitions, direct observation of lamp output, USB removal during shutdown, and suspend/resume were untested. The USB removal checks below cover unplugging during preview. |
 
 ## Installation
 

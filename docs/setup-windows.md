@@ -3,17 +3,17 @@
 ## Connect and verify
 
 1. Plug in the original Intel Play QX3. In Device Manager, open the device's properties and look under **Details → Hardware Ids** for `USB\VID_0813&PID_0001`.
-2. If WinUSB is already installed, run `qx3-cli list` followed by `qx3-cli probe`. A successful probe shows the USB descriptors, chosen isochronous endpoint, CPiA firmware, and camera status.
+2. If WinUSB is already installed, open PowerShell in the folder containing `qx3-cli.exe` and run `.\qx3-cli.exe probe`. A successful probe shows the USB descriptors, chosen isochronous endpoint, CPiA firmware, and camera status.
 3. If the QX3 has another driver, open [Zadig](https://zadig.akeo.ie/) and enable **Options → List All Devices** if needed. Confirm the selection shows `0813:0001`, choose **WinUSB**, and install or replace the driver for that device. Reconnect and repeat the probe.
 
 WinUSB must publish a device interface to be usable by a desktop app. The CLI and viewer use the installed GUIDs and match paths to the actual QX3 device instance. If Windows reports WinUSB but the CLI reports no interface, use the Zadig binding or follow Microsoft's device-interface registration steps, then reconnect to the same USB port. [Microsoft WinUSB installation guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation)
 
-To restore a previous binding for this device, stop the viewer and open **Device Manager → Intel Play QX3 → Properties → Driver → Roll Back Driver**. If rollback is unavailable, use **Update driver → Browse my computer** to select the original driver package, if you have it. A driver restore on the validation unit has yet to be exercised. This project uses the existing WinUSB package and includes only application source and local build outputs.
+To restore a previous binding for this device, stop the viewer and open **Device Manager → Intel Play QX3 → Properties → Driver → Roll Back Driver**. If rollback is unavailable, use **Update driver → Browse my computer** to select the original driver package, if you have it. A driver restore on the validation unit has yet to be exercised.
 
 ## Capture an image
 
 ```powershell
-$qx3 = ".\build\windows-x64\Release\qx3-cli.exe"
+$qx3 = ".\qx3-cli.exe"
 & $qx3 list
 & $qx3 probe
 & $qx3 capture --lamp top --output first-image.bmp

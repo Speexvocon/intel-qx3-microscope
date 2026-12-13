@@ -10,7 +10,7 @@
 | [FFmpeg CPiA decoder](https://raw.githubusercontent.com/FFmpeg/FFmpeg/n8.0.1/libavcodec/cpia.c) | Tag `n8.0.1`, commit `894da5ca7d742e4429ffb2af534fcda0103ef593` | Independent decoder for comparison |
 | [Microsoft WinUSB isochronous transfers](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/getting-set-up-to-use-windows-devices-usb) and [endpoint scheduling](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/transfer-data-to-isochronous-endpoints) | Live documentation checked 12 December 2026 | Native registered buffers and full-speed packet scheduling |
 
-The implementation uses protocol values and behaviors from these references in original source code. FFmpeg is used only as an independent validation tool. Project source is private and carries no public redistribution license.
+The implementation uses protocol values and behaviors from these references in original source code. FFmpeg serves as an independent validation tool.
 
 ## Capture configuration
 
