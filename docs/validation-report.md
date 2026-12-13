@@ -42,3 +42,11 @@ Validation on 12 December 2026 used the connected original Intel Play QX3 and Wi
 ## Installation
 
 The device arrived bound to WinUSB with installed package `oem212.inf`, published interface GUID `{7810A012-CA1B-4282-885C-716BA0DBADAD}`, and driver binary version `10.0.26100.1150`. Discovery, control transfers and video ran with that existing binding. Fresh binding and rollback were untested. The project carries no installer or driver catalog.
+
+## USB removal regression checks
+
+On 13 December 2026, the Windows x64 build passed all three CTest cases. The session test simulated removal during a read and during Stop, and confirmed that the session released the transport without issuing further camera commands. Normal Stop and an unrelated USB fault retained their usual results.
+
+The native viewer also closed automatically with exit code 0 after simulated removal during preview, while Save As was open, and while a BMP was being written. The pending BMP finished and was verified as a 320 × 240 image.
+
+The physical QX3 was unplugged during live preview on Windows 11. The viewer showed the unplug message, disabled capture controls, and exited automatically with code 0.

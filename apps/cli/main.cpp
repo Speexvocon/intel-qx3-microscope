@@ -180,10 +180,12 @@ int acquire(const CaptureArgs& args, bool still)
     std::shared_ptr<const qx3::Image> image;
     std::unique_ptr<qx3::diagnostics::Recording> recording;
     qx3::SessionMetrics metrics;
+    bool device_removed = false;
     qx3::SessionOptions options;
     options.duration = std::chrono::seconds(still ? 6 : args.seconds);
     options.metrics = &metrics;
-    options.on_status = [](qx3::SessionState, const std::string& status) {
+    options.on_status = [&](qx3::SessionState state, const std::string& status) {
+        device_removed |= state == qx3::SessionState::device_removed;
         std::cout << status << '\n' << std::flush;
     };
     if (args.controls) {
@@ -231,6 +233,9 @@ int acquire(const CaptureArgs& args, bool still)
               << "; decoded FPS: " << std::fixed << std::setprecision(2) << fps << "\n";
     if (failure) {
         std::rethrow_exception(failure);
+    }
+    if (device_removed) {
+        return still && saved ? 0 : 1;
     }
     if (!metrics.decoded_frames) {
         throw std::runtime_error("No complete image arrived during the requested capture.");

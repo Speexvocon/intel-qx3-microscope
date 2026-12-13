@@ -14,7 +14,7 @@
 namespace qx3 {
 
 enum class Lamp { off, top, bottom };
-enum class SessionState { disconnected, opened, configured, streaming, stopping, faulted };
+enum class SessionState { disconnected, opened, configured, streaming, stopping, faulted, device_removed };
 
 namespace winusb {
 class Device;
@@ -60,6 +60,7 @@ struct SessionOptions {
 };
 
 CameraInfo probe_camera(winusb::Device& device);
+// Removal is reported once. The call returns after the USB session has been released.
 void run_session(std::stop_token stop, const std::atomic<Lamp>& lamp, const SessionOptions& options);
 void save_bmp(const std::filesystem::path& path, const Image& image);
 void write_new_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes);

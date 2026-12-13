@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,11 @@ struct DeviceInfo {
 };
 
 std::vector<DeviceInfo> discover();
+
+class DeviceRemoved final : public std::runtime_error {
+public:
+    DeviceRemoved() : std::runtime_error("The QX3 was unplugged.") {}
+};
 
 struct UsbDescriptor {
     std::uint16_t vendor_id{};
@@ -80,6 +86,7 @@ public:
     const std::vector<Interface>& interfaces() const;
     std::uint8_t device_speed() const; // Raw WinUSB DEVICE_SPEED value.
     IsoPipe select_iso_pipe() const;
+    bool was_removed() const noexcept;
 
     std::size_t control(std::uint8_t request_type, std::uint8_t request,
                         std::uint16_t value, std::uint16_t index, std::span<std::uint8_t> payload);

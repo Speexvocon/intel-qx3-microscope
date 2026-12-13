@@ -253,6 +253,9 @@ private:
 
     void command(int id, int notification)
     {
+        if (closing_) {
+            return;
+        }
         if (id == lamp_id && notification == CBN_SELCHANGE) {
             constexpr std::array lamps{qx3::Lamp::off, qx3::Lamp::top, qx3::Lamp::bottom};
             const auto index = SendMessageW(lamp_control_, CB_GETCURSEL, 0, 0);
@@ -261,7 +264,7 @@ private:
             }
             return;
         }
-        if (notification != BN_CLICKED || closing_) {
+        if (notification != BN_CLICKED) {
             return;
         }
 
@@ -303,8 +306,10 @@ private:
                 qx3::SessionOptions options{};
                 options.on_status = [this](qx3::SessionState state, std::string message) {
                     std::scoped_lock lock(capture_mutex_);
-                    capture_.state = state;
-                    capture_.message = std::move(message);
+                    if (capture_.state != qx3::SessionState::device_removed) {
+                        capture_.state = state;
+                        capture_.message = std::move(message);
+                    }
                 };
                 options.on_frame = [this](std::shared_ptr<const qx3::Image> image) {
                     std::scoped_lock lock(capture_mutex_);
@@ -318,13 +323,17 @@ private:
                 };
                 qx3::run_session(stop, lamp_, options);
                 std::scoped_lock lock(capture_mutex_);
-                capture_.state = qx3::SessionState::disconnected;
-                capture_.message = "Preview stopped. Press Start to reconnect.";
+                if (capture_.state != qx3::SessionState::device_removed) {
+                    capture_.state = qx3::SessionState::disconnected;
+                    capture_.message = "Preview stopped. Press Start to reconnect.";
+                }
                 capture_.done = true;
             } catch (const std::exception& error) {
                 std::scoped_lock lock(capture_mutex_);
-                capture_.state = qx3::SessionState::faulted;
-                capture_.message = error.what();
+                if (capture_.state != qx3::SessionState::device_removed) {
+                    capture_.state = qx3::SessionState::faulted;
+                    capture_.message = error.what();
+                }
                 capture_.done = true;
             }
         });
@@ -339,12 +348,36 @@ private:
         }
     }
 
+    static BOOL CALLBACK close_snapshot_popup(HWND popup, LPARAM owner)
+    {
+        const auto viewer = reinterpret_cast<HWND>(owner);
+        if (popup != viewer && GetAncestor(popup, GA_ROOTOWNER) == viewer &&
+            IsWindowVisible(popup) && IsWindowEnabled(popup)) {
+            PostMessageW(popup, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+    }
+
     void poll()
     {
         CaptureUpdate capture;
         {
             std::scoped_lock lock(capture_mutex_);
             capture = capture_;
+        }
+
+        const bool removed = capture.state == qx3::SessionState::device_removed;
+        if (removed) {
+            if (!removal_close_at_) {
+                closing_ = true;
+                removal_close_at_ = Clock::now() + std::chrono::milliseconds(750);
+                const auto reason = wide(capture.message) + L"\n";
+                OutputDebugStringW(reason.c_str());
+            }
+            if (choosing_snapshot_) {
+                EnumThreadWindows(GetCurrentThreadId(), close_snapshot_popup,
+                                  reinterpret_cast<LPARAM>(window_));
+            }
         }
 
         if (capture.done && capture_worker_.joinable()) {
@@ -369,12 +402,7 @@ private:
             SetWindowTextW(save_status_, write_status_.c_str());
         }
 
-        if (closing_ && !choosing_snapshot_ && !capture_worker_.joinable() && !writer_.joinable()) {
-            DestroyWindow(window_);
-            return;
-        }
-
-        auto next_status = stopping_ ? L"Stopping preview..." : wide(capture.message);
+        auto next_status = stopping_ && !removed ? L"Stopping preview..." : wide(capture.message);
         const bool faulted = !stopping_ && capture.state == qx3::SessionState::faulted;
         if (faulted) {
             const auto cleanup = next_status.find(L" (cleanup:");
@@ -417,6 +445,11 @@ private:
         EnableWindow(stop_, !closing_ && active && !stopping_);
         EnableWindow(lamp_control_, !closing_ && !stopping_);
         EnableWindow(snapshot_, !closing_ && painted_image_ && !writer_.joinable());
+
+        if (closing_ && !choosing_snapshot_ && !active && !writer_.joinable() &&
+            (!removal_close_at_ || Clock::now() >= *removal_close_at_)) {
+            DestroyWindow(window_);
+        }
     }
 
     void update_metrics(const CaptureUpdate& capture)
@@ -579,6 +612,7 @@ private:
     bool closing_ = false;
     bool choosing_snapshot_ = false;
     bool show_diagnostics_ = false;
+    std::optional<Clock::time_point> removal_close_at_;
 
     std::atomic<qx3::Lamp> lamp_{qx3::Lamp::top};
     std::mutex capture_mutex_;

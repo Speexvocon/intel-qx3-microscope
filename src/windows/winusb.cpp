@@ -30,6 +30,7 @@ constexpr std::size_t request_count = 4;
 constexpr unsigned max_consecutive_missed_requests = 4;
 constexpr ULONG scheduling_lead_frames = 20;
 constexpr DWORD control_timeout_ms = 1'500;
+constexpr DWORD io_completed = WAIT_OBJECT_0 + 1;
 constexpr std::uint32_t invalid_packet_range = 0xc0000008; // USBD_STATUS_DATA_OVERRUN
 constexpr ULONG untouched_packet = (std::numeric_limits<ULONG>::max)();
 constexpr USBD_STATUS untouched_status = static_cast<USBD_STATUS>(-1);
@@ -48,6 +49,21 @@ struct FreeWinUsbOnExit {
     void operator()(void* handle) const noexcept { WinUsb_Free(handle); }
 };
 using UsbHandle = std::unique_ptr<void, FreeWinUsbOnExit>;
+
+struct UnregisterNotification {
+    void operator()(HCMNOTIFICATION notification) const noexcept {
+        CM_Unregister_Notification(notification);
+    }
+};
+using Notification = std::unique_ptr<std::remove_pointer_t<HCMNOTIFICATION>, UnregisterNotification>;
+
+DWORD CALLBACK device_notification(HCMNOTIFICATION, PVOID removal_event, CM_NOTIFY_ACTION action,
+                                   PCM_NOTIFY_EVENT_DATA, DWORD) {
+    if (action == CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED) {
+        SetEvent(removal_event);
+    }
+    return ERROR_SUCCESS;
+}
 
 struct DestroyDeviceListOnExit {
     void operator()(void* records) const noexcept { SetupDiDestroyDeviceInfoList(records); }
@@ -258,7 +274,14 @@ public:
     void submit(Slot& slot, bool continuous);
     void drain(OVERLAPPED& overlap) const noexcept;
     void stop_iso();
+    bool was_removed() const noexcept;
+    bool confirm_removal(DWORD error) noexcept;
+    [[noreturn]] void io_error(const std::string& operation, DWORD error = GetLastError());
+    DWORD wait_for_io(HANDLE event, DWORD timeout) const noexcept;
 
+    std::wstring instance_id;
+    Handle removal_event = make_event();
+    Notification removal_notification;
     Handle file;
     std::vector<UsbHandle> handles;
     std::vector<std::uint8_t> interface_numbers;
@@ -278,7 +301,7 @@ public:
     std::chrono::steady_clock::time_point stream_started;
 };
 
-Device::Impl::Impl(const DeviceInfo& info) {
+Device::Impl::Impl(const DeviceInfo& info) : instance_id(info.instance_id) {
     if (!info.uses_winusb()) {
         throw std::runtime_error("The Intel QX3 is present but its bound driver is not WinUSB.");
     }
@@ -288,6 +311,17 @@ Device::Impl::Impl(const DeviceInfo& info) {
     }
     if (info.paths.empty()) {
         throw std::runtime_error("WinUSB is bound but no QX3 interface is published. Check DeviceInterfaceGUIDs and reconnect the QX3.");
+    }
+
+    CM_NOTIFY_FILTER filter{};
+    filter.cbSize = sizeof(filter);
+    filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE;
+    if (!instance_id.empty() && instance_id.size() < std::size(filter.u.DeviceInstance.InstanceId)) {
+        std::copy(instance_id.begin(), instance_id.end(), filter.u.DeviceInstance.InstanceId);
+        HCMNOTIFICATION notification{};
+        if (CM_Register_Notification(&filter, removal_event.get(), device_notification, &notification) == CR_SUCCESS) {
+            removal_notification.reset(notification);
+        }
     }
 
     DWORD open_error = ERROR_FILE_NOT_FOUND;
@@ -311,11 +345,18 @@ Device::Impl::Impl(const DeviceInfo& info) {
     }
     if (!file) {
         if (init_error != ERROR_SUCCESS) {
-            os_error("Initialize WinUSB on the published QX3 interface", init_error);
+            io_error("Initialize WinUSB on the published QX3 interface", init_error);
         }
-        os_error("Open the QX3 interface (close other QX3 programs and check the device connection)", open_error);
+        io_error("Open the QX3 interface (close other QX3 programs and check the device connection)", open_error);
     }
-    read_descriptors();
+    try {
+        read_descriptors();
+    } catch (const std::system_error& error) {
+        if (confirm_removal(static_cast<DWORD>(error.code().value()))) {
+            throw DeviceRemoved();
+        }
+        throw;
+    }
 }
 
 Device::Impl::~Impl() {
@@ -324,6 +365,42 @@ Device::Impl::~Impl() {
     } catch (...) {
         // Outstanding transfers and registrations are released before stop_iso reports an error.
     }
+}
+
+bool Device::Impl::was_removed() const noexcept {
+    return WaitForSingleObject(removal_event.get(), 0) == WAIT_OBJECT_0;
+}
+
+bool Device::Impl::confirm_removal(DWORD error) noexcept {
+    if (was_removed()) {
+        return true;
+    }
+    DEVINST instance{};
+    if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_NO_SUCH_DEVICE || error == ERROR_DEVICE_REMOVED ||
+        (!instance_id.empty() && CM_Locate_DevNodeW(&instance, instance_id.data(), CM_LOCATE_DEVNODE_NORMAL)
+                                     == CR_NO_SUCH_DEVNODE)) {
+        SetEvent(removal_event.get());
+        return true;
+    }
+    return false;
+}
+
+void Device::Impl::io_error(const std::string& operation, DWORD error) {
+    if (confirm_removal(error)) {
+        throw DeviceRemoved();
+    }
+    // A failed I/O completion can arrive just before the PnP notification.
+    if (removal_notification &&
+        (error == ERROR_OPERATION_ABORTED || error == ERROR_GEN_FAILURE || error == ERROR_INVALID_HANDLE) &&
+        WaitForSingleObject(removal_event.get(), 150) == WAIT_OBJECT_0) {
+        throw DeviceRemoved();
+    }
+    os_error(operation, error);
+}
+
+DWORD Device::Impl::wait_for_io(HANDLE event, DWORD timeout) const noexcept {
+    const HANDLE events[]{removal_event.get(), event};
+    return WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, timeout);
 }
 
 void Device::Impl::read_descriptors() {
@@ -420,6 +497,9 @@ IsoPipe Device::Impl::candidate() const {
 }
 
 void Device::Impl::submit(Slot& slot, bool continuous) {
+    if (was_removed()) {
+        throw DeviceRemoved();
+    }
     if (!ResetEvent(slot.event.get())) {
         os_error("Reset the QX3 USB transfer event");
     }
@@ -442,9 +522,9 @@ void Device::Impl::submit(Slot& slot, bool continuous) {
         const auto error = GetLastError();
         if (error != ERROR_IO_PENDING) {
             if (slot.scheduled_frame) {
-                os_error("Schedule QX3 USB isochronous read at frame " + std::to_string(*slot.scheduled_frame), error);
+                io_error("Schedule QX3 USB isochronous read at frame " + std::to_string(*slot.scheduled_frame), error);
             }
-            os_error(continuous ? "QX3 USB stream lost scheduling continuity; restart capture"
+            io_error(continuous ? "QX3 USB stream lost scheduling continuity; restart capture"
                                 : "Submit initial QX3 USB isochronous read", error);
         }
         slot.pending = true;
@@ -458,7 +538,7 @@ void Device::Impl::submit(Slot& slot, bool continuous) {
 
 void Device::Impl::drain(OVERLAPPED& overlap) const noexcept {
     DWORD transferred = 0;
-    while (!WinUsb_GetOverlappedResult(handles.front().get(), &overlap, &transferred, TRUE)
+    while (!GetOverlappedResult(file.get(), &overlap, &transferred, TRUE)
            && GetLastError() == ERROR_IO_INCOMPLETE) {
         // Keep the request alive until Windows confirms it has completed.
     }
@@ -470,11 +550,14 @@ void Device::Impl::stop_iso() {
     }
     bool abort_needed = false;
     for (const auto& slot : slots) {
-        if (slot->pending && !CancelIoEx(file.get(), &slot->overlap) && GetLastError() != ERROR_NOT_FOUND) {
-            abort_needed = true;
+        if (slot->pending && !CancelIoEx(file.get(), &slot->overlap)) {
+            const auto error = GetLastError();
+            if (error != ERROR_NOT_FOUND && !confirm_removal(error)) {
+                abort_needed = true;
+            }
         }
     }
-    if (abort_needed) {
+    if (abort_needed && !was_removed()) {
         WinUsb_AbortPipe(active, active_address);
     }
     for (const auto& slot : slots) {
@@ -494,17 +577,17 @@ void Device::Impl::stop_iso() {
         // Release the driver handles before freeing memory that it may still have registered.
         handles.clear();
         file.reset();
-    } else if (!WinUsb_SetCurrentAlternateSetting(active, idle_alternate)) {
+    } else if (!was_removed() && !WinUsb_SetCurrentAlternateSetting(active, idle_alternate)) {
         idle_error = GetLastError();
     }
     active = nullptr;
     next_usb_frame.reset();
     slots.clear();
     completed_buffer.clear();
-    if (unregister_error != ERROR_SUCCESS) {
+    if (unregister_error != ERROR_SUCCESS && !confirm_removal(unregister_error)) {
         os_error("Unregister QX3 USB buffer; the interface was closed", unregister_error);
     }
-    if (idle_error != ERROR_SUCCESS) {
+    if (idle_error != ERROR_SUCCESS && !confirm_removal(idle_error)) {
         os_error("Return QX3 USB interface to its idle setting", idle_error);
     }
 }
@@ -515,9 +598,13 @@ const UsbDescriptor& Device::descriptor() const { return impl_->descriptor; }
 const std::vector<Interface>& Device::interfaces() const { return impl_->interfaces; }
 std::uint8_t Device::device_speed() const { return impl_->speed; }
 IsoPipe Device::select_iso_pipe() const { return impl_->candidate(); }
+bool Device::was_removed() const noexcept { return impl_->was_removed(); }
 
 std::size_t Device::control(std::uint8_t request_type, std::uint8_t request, std::uint16_t value,
                             std::uint16_t index, std::span<std::uint8_t> payload) {
+    if (was_removed()) {
+        throw DeviceRemoved();
+    }
     if (impl_->handles.empty()) {
         throw std::runtime_error("The QX3 USB interface must be reopened.");
     }
@@ -536,22 +623,26 @@ std::size_t Device::control(std::uint8_t request_type, std::uint8_t request, std
     }
     const auto submit_error = GetLastError();
     if (submit_error != ERROR_IO_PENDING) {
-        os_error(describe_control(request, value, index), submit_error);
+        impl_->io_error(describe_control(request, value, index), submit_error);
     }
-    const auto wait = WaitForSingleObject(event.get(), control_timeout_ms);
-    if (wait != WAIT_OBJECT_0) {
-        const auto error = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
+    const auto wait = impl_->wait_for_io(event.get(), control_timeout_ms);
+    if (wait != io_completed) {
+        const auto error = wait == WAIT_OBJECT_0 ? ERROR_DEVICE_NOT_CONNECTED
+                         : wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
         CancelIoEx(impl_->file.get(), &overlap);
         impl_->drain(overlap);
-        os_error(describe_control(request, value, index), error);
+        impl_->io_error(describe_control(request, value, index), error);
     }
     if (!WinUsb_GetOverlappedResult(first, &overlap, &transferred, TRUE)) {
-        os_error(describe_control(request, value, index));
+        impl_->io_error(describe_control(request, value, index));
     }
     return transferred;
 }
 
 void Device::start_iso(const IsoPipe& requested, const std::function<void()>& before_submit) {
+    if (was_removed()) {
+        throw DeviceRemoved();
+    }
     if (impl_->active || impl_->handles.empty()) {
         throw std::runtime_error("Cannot start QX3 USB reads on an active or closed interface.");
     }
@@ -564,7 +655,7 @@ void Device::start_iso(const IsoPipe& requested, const std::function<void()>& be
     const auto handle = impl_->handles[static_cast<std::size_t>(found - impl_->interface_numbers.begin())].get();
     UCHAR idle{};
     if (!WinUsb_GetCurrentAlternateSetting(handle, &idle)) {
-        os_error("Query the current QX3 USB alternate setting");
+        impl_->io_error("Query the current QX3 USB alternate setting");
     }
     const auto idle_setting = std::find_if(impl_->interfaces.begin(), impl_->interfaces.end(),
         [&](const Interface& setting) {
@@ -575,7 +666,7 @@ void Device::start_iso(const IsoPipe& requested, const std::function<void()>& be
         idle = idle_setting->alternate_setting;
     }
     if (!WinUsb_SetCurrentAlternateSetting(handle, requested.alternate_setting)) {
-        os_error("Activate QX3 USB alternate setting " + std::to_string(requested.alternate_setting)
+        impl_->io_error("Activate QX3 USB alternate setting " + std::to_string(requested.alternate_setting)
                  + " (try connecting directly to a USB port if bandwidth is unavailable)");
     }
 
@@ -593,7 +684,7 @@ void Device::start_iso(const IsoPipe& requested, const std::function<void()>& be
             auto& slot = *impl_->slots.back();
             if (!WinUsb_RegisterIsochBuffer(handle, requested.pipe.address, slot.buffer.data(),
                                            static_cast<ULONG>(slot.buffer.size()), &slot.registration)) {
-                os_error("Register QX3 USB isochronous buffer");
+                impl_->io_error("Register QX3 USB isochronous buffer");
             }
         }
         if (before_submit) {
@@ -606,7 +697,7 @@ void Device::start_iso(const IsoPipe& requested, const std::function<void()>& be
             LARGE_INTEGER timestamp{};
             if (!WinUsb_GetCurrentFrameNumber(impl_->handles.front().get(), &current, &timestamp)
                 || !WinUsb_GetAdjustedFrameNumber(&current, timestamp)) {
-                os_error("Read the current USB bus frame for QX3 scheduling");
+                impl_->io_error("Read the current USB bus frame for QX3 scheduling");
             }
             impl_->next_usb_frame = current + scheduling_lead_frames;
         }
@@ -631,18 +722,27 @@ void Device::start_iso(const IsoPipe& requested, const std::function<void()>& be
 
 bool Device::read_iso(std::chrono::milliseconds timeout,
                       const std::function<void(const IsoPacket&)>& consume) {
+    if (was_removed()) {
+        throw DeviceRemoved();
+    }
     if (!impl_->active) {
         throw std::runtime_error("QX3 USB streaming has not started.");
     }
     auto& slot = *impl_->slots[impl_->next_slot];
     if (slot.pending) {
         const auto wait_ms = std::clamp<decltype(timeout.count())>(timeout.count(), 0, INFINITE - 1);
-        const auto wait = WaitForSingleObject(slot.event.get(), static_cast<DWORD>(wait_ms));
+        const auto wait = impl_->wait_for_io(slot.event.get(), static_cast<DWORD>(wait_ms));
         if (wait == WAIT_TIMEOUT) {
+            if (!impl_->removal_notification && impl_->confirm_removal(ERROR_TIMEOUT)) {
+                throw DeviceRemoved();
+            }
             return false;
         }
-        if (wait != WAIT_OBJECT_0) {
-            os_error("Wait for QX3 USB isochronous read");
+        if (wait == WAIT_OBJECT_0) {
+            throw DeviceRemoved();
+        }
+        if (wait != io_completed) {
+            impl_->io_error("Wait for QX3 USB isochronous read");
         }
         DWORD bytes = 0;
         const BOOL succeeded = WinUsb_GetOverlappedResult(impl_->handles.front().get(), &slot.overlap,
@@ -651,15 +751,15 @@ bool Device::read_iso(std::chrono::milliseconds timeout,
             const DWORD error = GetLastError();
             if (error == ERROR_IO_INCOMPLETE) {
                 // Leave ownership with Windows until the request is drained.
-                os_error("Wait for completed QX3 USB request", error);
+                impl_->io_error("Wait for completed QX3 USB request", error);
             }
             slot.pending = false;
             if (!is_empty_missed_request(error, slot)) {
-                os_error(describe_iso_completion(impl_->next_slot, slot), error);
+                impl_->io_error(describe_iso_completion(impl_->next_slot, slot), error);
             }
             if (++impl_->consecutive_missed_requests > max_consecutive_missed_requests) {
-                os_error("QX3 USB scheduling did not recover after consecutive missed requests. Restart capture. "
-                         + describe_iso_completion(impl_->next_slot, slot), error);
+                impl_->io_error("QX3 USB scheduling did not recover after consecutive missed requests. Restart capture. "
+                                + describe_iso_completion(impl_->next_slot, slot), error);
             }
         }
         slot.pending = false;

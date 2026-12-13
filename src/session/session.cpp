@@ -9,6 +9,7 @@
 #include <array>
 #include <exception>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -19,6 +20,7 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using Args = std::array<std::uint8_t, 4>;
+constexpr auto removal_message = "The QX3 was unplugged. Reconnect it to start a new session.";
 
 enum Request : std::uint8_t {
     firmware_version = 0x01, plug_and_play_id = 0x02, camera_status = 0x03,
@@ -230,7 +232,14 @@ CameraInfo probe_camera(winusb::Device& device)
 void run_session(std::stop_token stop, const std::atomic<Lamp>& lamp, const SessionOptions& options)
 {
     CaptureLock lock;
-    winusb::Device device(capture_device());
+    std::optional<winusb::Device> opened;
+    try {
+        opened.emplace(capture_device());
+    } catch (const winusb::DeviceRemoved&) {
+        report(options, SessionState::device_removed, removal_message);
+        return;
+    }
+    auto& device = *opened;
     report(options, SessionState::opened, "QX3 opened through WinUSB.");
     const auto pipe = device.select_iso_pipe();
 
@@ -282,7 +291,7 @@ void run_session(std::stop_token stop, const std::atomic<Lamp>& lamp, const Sess
                     }
                 }
             };
-            while (started != Clock::time_point{} && !stop.stop_requested()) {
+            while (started != Clock::time_point{} && !stop.stop_requested() && !device.was_removed()) {
                 const auto now = Clock::now();
                 if (options.duration.count() && now - started >= options.duration) {
                     break;
@@ -345,7 +354,17 @@ void run_session(std::stop_token stop, const std::atomic<Lamp>& lamp, const Sess
         *options.metrics = metrics;
     }
 
-    report(options, SessionState::stopping, "Stopping QX3 capture.");
+    bool removal_reported = false;
+    const auto removed = [&] {
+        if (!removal_reported && device.was_removed()) {
+            removal_reported = true;
+            report(options, SessionState::device_removed, removal_message);
+        }
+        return removal_reported;
+    };
+    if (!removed()) {
+        report(options, SessionState::stopping, "Stopping QX3 capture.");
+    }
     const auto cleanup = [&failure](auto operation) {
         try {
             operation();
@@ -355,18 +374,24 @@ void run_session(std::stop_token stop, const std::atomic<Lamp>& lamp, const Sess
             }
         }
     };
-    if (stream_initialized) {
+    if (stream_initialized && !removed()) {
         cleanup([&] { write(device, end_stream, "EndStreamCap"); });
     }
+    removed();
     cleanup([&] { device.stop_iso(); });
-    if (stream_initialized) {
+    if (stream_initialized && !removed()) {
         cleanup([&] { write(device, fini_stream, "FiniStreamCap"); });
     }
-    if (powered) {
+    if (powered && !removed()) {
         cleanup([&] { set_lamp_gpio(device, Lamp::off); });
+    }
+    if (powered && !removed()) {
         cleanup([&] { write(device, low_power, "GotoLoPower (stop)"); });
     }
 
+    if (removed()) {
+        return;
+    }
     if (failure) {
         report(options, SessionState::faulted, "QX3 capture stopped after an error.");
         std::rethrow_exception(failure);

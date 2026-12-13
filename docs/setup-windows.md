@@ -21,6 +21,8 @@ $qx3 = ".\build\windows-x64\Release\qx3-cli.exe"
 
 Close any other capture session first. Use a new output path for each capture. For live use, open `qx3-viewer.exe`, choose **Start preview**, and select **Top**, **Bottom**, or **Off**. **Save snapshot** writes the current preview as a BMP. A latched physical snapshot press uses the most recent snapshot folder or Windows Pictures. The viewer retains the selected lamp across preview restarts. Normal stop turns both lamps off.
 
+If the QX3 is unplugged during preview, the viewer shows the disconnect and closes after releasing the USB session and finishing any snapshot write already in progress. Reconnect the QX3 and reopen the viewer to resume. A timed CLI capture ends early with a nonzero exit status and saves any requested packet recording collected so far.
+
 ## Record and replay
 
 ```powershell
