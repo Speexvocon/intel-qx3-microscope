@@ -309,6 +309,12 @@ private:
                     if (capture_.state != qx3::SessionState::device_removed) {
                         capture_.state = state;
                         capture_.message = std::move(message);
+                        if (state == qx3::SessionState::device_removed) {
+                            capture_.message = "The QX3 was unplugged. Reconnect it, then select Start preview.";
+                            capture_.image.reset();
+                            capture_.in_cradle.reset();
+                            capture_.snapshot_pending = false;
+                        }
                     }
                 };
                 options.on_frame = [this](std::shared_ptr<const qx3::Image> image) {
@@ -348,16 +354,6 @@ private:
         }
     }
 
-    static BOOL CALLBACK close_snapshot_popup(HWND popup, LPARAM owner)
-    {
-        const auto viewer = reinterpret_cast<HWND>(owner);
-        if (popup != viewer && GetAncestor(popup, GA_ROOTOWNER) == viewer &&
-            IsWindowVisible(popup) && IsWindowEnabled(popup)) {
-            PostMessageW(popup, WM_CLOSE, 0, 0);
-        }
-        return TRUE;
-    }
-
     void poll()
     {
         CaptureUpdate capture;
@@ -367,25 +363,12 @@ private:
         }
 
         const bool removed = capture.state == qx3::SessionState::device_removed;
-        if (removed) {
-            if (!removal_close_at_) {
-                closing_ = true;
-                removal_close_at_ = Clock::now() + std::chrono::milliseconds(750);
-                const auto reason = wide(capture.message) + L"\n";
-                OutputDebugStringW(reason.c_str());
-            }
-            if (choosing_snapshot_) {
-                EnumThreadWindows(GetCurrentThreadId(), close_snapshot_popup,
-                                  reinterpret_cast<LPARAM>(window_));
-            }
-        }
-
         if (capture.done && capture_worker_.joinable()) {
             capture_worker_.join();
             stopping_ = false;
-            if (capture.state == qx3::SessionState::faulted) {
-                const auto error = wide(capture.message) + L"\n";
-                OutputDebugStringW(error.c_str());
+            if (removed || capture.state == qx3::SessionState::faulted) {
+                const auto status = wide(capture.message) + L"\n";
+                OutputDebugStringW(status.c_str());
             }
             const auto counts = L"QX3 viewer decoded " + std::to_wstring(capture.frame_count) +
                                 L" frames and displayed " + std::to_wstring(displayed_count_) + L".\n";
@@ -422,6 +405,9 @@ private:
 
         if (preview_image_ != capture.image) {
             preview_image_ = capture.image;
+            if (!preview_image_) {
+                painted_image_.reset();
+            }
             InvalidateRect(preview_, nullptr, FALSE);
         }
 
@@ -442,12 +428,11 @@ private:
 
         const bool active = capture_worker_.joinable();
         EnableWindow(start_, !closing_ && !active);
-        EnableWindow(stop_, !closing_ && active && !stopping_);
+        EnableWindow(stop_, !closing_ && active && !stopping_ && !removed);
         EnableWindow(lamp_control_, !closing_ && !stopping_);
         EnableWindow(snapshot_, !closing_ && painted_image_ && !writer_.joinable());
 
-        if (closing_ && !choosing_snapshot_ && !active && !writer_.joinable() &&
-            (!removal_close_at_ || Clock::now() >= *removal_close_at_)) {
+        if (closing_ && !choosing_snapshot_ && !active && !writer_.joinable()) {
             DestroyWindow(window_);
         }
     }
@@ -612,7 +597,6 @@ private:
     bool closing_ = false;
     bool choosing_snapshot_ = false;
     bool show_diagnostics_ = false;
-    std::optional<Clock::time_point> removal_close_at_;
 
     std::atomic<qx3::Lamp> lamp_{qx3::Lamp::top};
     std::mutex capture_mutex_;

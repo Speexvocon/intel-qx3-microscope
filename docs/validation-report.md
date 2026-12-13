@@ -47,6 +47,6 @@ The device arrived bound to WinUSB with installed package `oem212.inf`, publishe
 
 On 13 December 2026, the Windows x64 build passed all three CTest cases. The session test simulated removal during a read and during Stop, and confirmed that the session released the transport without issuing further camera commands. Normal Stop and an unrelated USB fault retained their usual results.
 
-The native viewer also closed automatically with exit code 0 after simulated removal during preview, while Save As was open, and while a BMP was being written. The pending BMP finished and was verified as a 320 × 240 image.
+On Windows 11, unplugging the physical QX3 during live preview cleared the image and left the original viewer window open with the unplug message. After reconnecting the same microscope and selecting **Start preview**, that window resumed 320 × 240 video. Manual close exited with code 0.
 
-The physical QX3 was unplugged during live preview on Windows 11. The viewer showed the unplug message, disabled capture controls, and exited automatically with code 0.
+Simulated removal tests also verified that a BMP write in progress finished and that an open Save As dialog could still save the selected frame. The same window stayed open and could restart capture in both cases.
