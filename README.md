@@ -1,6 +1,6 @@
 # Intel Play QX3 for Windows
 
-The Intel Play QX3 is a USB microscope for looking at small objects on a computer. This project lets you use the original model (`0813:0001`) on a modern Windows PC through Microsoft's WinUSB driver.
+The Intel Play QX3 from around 99-2000, was a kids toy microscope. This project lets you use the original model (`0813:0001`) on a modern Windows PC through Microsoft's WinUSB driver.
 
 - Use **qx3-viewer** to examine specimens and adjust focus with a 320 × 240 live preview. Control the built-in top and bottom lamps and save still images as BMP files.
 - Use **qx3-cli** to check the USB connection, capture images from scripts, or record USB video data for troubleshooting. Replay a recording later with the microscope disconnected.
