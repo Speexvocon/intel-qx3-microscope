@@ -5,6 +5,8 @@ The Intel Play QX3 from around 99-2000, was a kids toy microscope. This project 
 - Use **qx3-viewer** to examine specimens and adjust focus with a 320 × 240 live preview. Control the built-in top and bottom lamps and save still images as BMP files.
 - Use **qx3-cli** to check the USB connection, capture images from scripts, or record USB video data for troubleshooting. Replay a recording later with the microscope disconnected.
 
+<img src="docs/images/intel-play-qx3.webp" alt="Blue Intel Play QX3 microscope in its black stand" width="240">
+
 ## Quick start
 
 1. Download and extract the Windows x64 ZIP. [Releases](https://github.com/Speexvocon/intel-qx3-microscope/releases)
